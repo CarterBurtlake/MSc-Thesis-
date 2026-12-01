@@ -1389,9 +1389,34 @@ average_abalone_density_site <- abalone_density_consolidated_coords %>%
             number_surveyors = n_distinct(source), #tell us how different surveys go into the average
             .groups = "drop")
 
+####Weighted average per site: Nov26th, 2026####
+#okay so we can't simply do what we did above, we need to take a weighted average
 
+# Combine all survey types within site-year
+Site_Year_Density <- abalone_density_consolidated_coords %>%
+  group_by(site, year) %>%
+  summarise(
+    total_area = sum(survey_area_m2, na.rm = TRUE),
+    
+    site_year_density = sum(
+      site_mean_density * survey_area_m2,
+      na.rm = TRUE
+    ) / total_area,
+    
+    n_sources = n_distinct(source),
+    n_methods = n_distinct(method),
+    
+    .groups = "drop"
+  )
 
-
+Site_Average_Density <- Site_Year_Density %>%
+  group_by(site) %>%
+  summarise(
+    site_mean_density = mean(site_year_density, na.rm = TRUE),
+    site_sd_density = sd(site_year_density, na.rm = TRUE),
+    number_years = n_distinct(year),
+    .groups = "drop"
+  )
   
 
 #Fig 3: JW rate ----
