@@ -24,7 +24,8 @@ library(metaDigitise) #to pull data from figures without raw values
 library(ggspatial)
 library(sf)
 
-# DFO kelp data ----
+#Density ----
+####DFO kelp data####
 #load data
 DFO_kelp_data <- read.csv("data-raw/2021-2025_DFO_Kelp_Abalone.csv")
 DFO_site_data <- read.csv("data-raw/DFO_Kelp_Sites.csv")
@@ -73,7 +74,7 @@ DFO_average_density <- DFO_abalone_density %>%
 
 
 
-# RLS data ----
+####RLS data####
 #load data
 RLS_data <- read.csv("data-raw/RLS_2025.csv") 
 
@@ -321,7 +322,7 @@ RLS_average_density <- RLS_data_means_filtered %>%
 #Reviewed all sites and all have the correct number of years of data contributing to their average
 # CHECK: worth investigating density by depth 
 
-# RLS KCCA data----
+####RLS KCCA data####
 #lets add the KCCA data from 2022 & 2023 data that didnt make it into this data set
 RLS_KCCA2022_data <- read.csv("data-raw/KCCA_RLS_all.csv") 
 
@@ -381,7 +382,7 @@ KCCA_RLS_abalone_density <- janitor::clean_names(KCCA_density) %>% #tidy the col
   mutate(site = str_to_lower(str_replace_all(site, " ", "_")), #tidy the site names
          site = str_replace_all(site, "'", "")) 
 
-# Parks data ----
+####Parks data####
 #load 2007-2012 data
 Parks_data_2007 <- read.csv("data-raw/PRNPR-Northern-Abalone-2007-2012.csv") %>% #size data
   rename(site = `Location`)
@@ -470,7 +471,7 @@ average_Parks_abalone <- Parks_full_abalone %>%
   summarise(mean_density = mean(density), #calculate density average across all years of study
             number_years = n_distinct(year), #tell us how many years go into the average calculation
             .groups = "drop")
-# KRI data ----
+####KRI data####
 #load data
 KRI_data<- read.csv("data-raw/BaumLab_BGI_abalonedata_2021-2025.csv") 
 
@@ -543,7 +544,7 @@ average_KRI_abalone <- KRI_density %>%
             number_years = n_distinct(year), #tell us how many years go into the average calculation
             .groups = "drop")
 
-# Parks + KRI data ----
+####Parks + KRI data####
 #lets merge all the density data for the Parks sites
 BGI_abalone_density <- rbind(Parks_abalone_density, KRI_abalone_density) %>%
   mutate(site = case_when(str_detect(site, "dodd") ~ "dodd_island",   #Nov9th change these names for mapping
@@ -570,7 +571,7 @@ test
 #notice that the 2013-2016 surveys had the largest search effort and seem to have the most variability in the data. 
 
 
-# Storm Coast data ----
+####Storm Coast data####
 #load data
 SC_data <- read.csv("data-raw/StormCoast_Abalone_2025_edit.csv")
 
@@ -631,7 +632,7 @@ unique((SC_abalone_density$site))
 #lets save this (commented out so that when running the code you dont save something accidentally that you may have changed)
 #readr::write_csv(SC_data_join, file = "data-processed/SC_data_2025.csv") #to save the processed data (commented out so that when running the code you dont save something accidentally that you may have changed)
 
-# Jane Watson data ----
+####Jane Watson data####
 #load data  
 JW_data <- read.csv("data-raw/AbaloneJaneWatsonCombined89_22.csv")
 #all sites accounted for (84)
@@ -749,9 +750,9 @@ JW_annual_density <- rbind(JW_wizard_density, JW_taylor_density) %>%
 JW_abalone_density <- rbind(JW_abalone_density_7year, JW_annual_density)
 #readr::write_csv(JW_abalone_density, file = "data-processed/JW_abalone_density.csv") #to save the processed data 
 
-# SubSci data ----
+####SubSci data####
 
-# Combined sources ----
+####Density combined####
 abalone_density <- rbind(JW_abalone_density, DFO_abalone_density, RLS_abalone_density, KRI_abalone_density, SC_abalone_density, KCCA_RLS_abalone_density)
 readr::write_csv(abalone_density, file = "data-processed/all_abalone_density.csv") #to save the processed data 
 #notice that parks data isn't in here but that is fine as we are only using 2021 - 2026 data thus far with this complete data set
@@ -763,3 +764,163 @@ unique(abalone_density$site)
 
 #could do all this with pychno data across all data sets except subsci 2024
 
+# Coordinates ----
+
+####JW + annual####
+JW_coords <- read.csv("data-raw/Barkley_Sound_Sites_Decimal_Degrees_EDS_sites.csv")
+#must do this in order because of slice usage
+JW_coords <- janitor::clean_names(JW_coords)%>% 
+  mutate(site = str_to_lower(str_replace_all(site, " ", "_")), #tidy the site names
+         site = str_replace_all(site, "'", ""))%>%
+  mutate(site = case_when(str_detect(site, "taylor_islet_annual") ~"taylor",
+         TRUE ~ site)) %>%
+  filter(site != "self_point",  #remove random site until get gps
+         site != "helby_sw") %>% #remove place holder site for previous figure
+  slice(-20) %>% #remove ed_king_? which only had data from one year
+  mutate(source = "Jane_Watson") %>%
+  rename(latitude = latitude_decimal_degrees,  #change column names to match other dfs
+         longitude = longitude_decimal_degrees)
+
+JW_coords <- JW_coords %>% #fix to match other dfs
+  mutate(outplant = case_when(str_detect(site, "scotts_bay") ~"yes", 
+                              #str_detect(site, "aguillar_point") ~"yes",      #not primary outplant
+                              str_detect(site, "grappler") ~"yes",
+                              #str_detect(site, "taylor_ed_king") ~"yes", #not primary outplant
+                              TRUE ~ "no")) #everything else = not outplant
+####KRI & Parks####
+KRI_coords <- read.csv("data-raw/KRI_coords.csv") 
+
+KRI_coords <- janitor::clean_names(KRI_coords) %>%
+  mutate(
+    site = str_to_lower(site),
+    site = str_replace_all(site, "\\s+", "_"), #changes all white spaces in the names 
+    site = str_replace_all(site, "'", ""),
+    outplant = "no") %>%
+  mutate(source = "KRI")
+
+####Storm Coast####
+SC_coords <- read.csv("data-raw/StormCoast_coords.csv") 
+
+SC_coords <- janitor::clean_names(SC_coords) %>%
+  rename(site = site_id)%>%
+  mutate(
+    site = str_to_lower(site),
+    site = str_replace_all(site, "\\s+", "_"), #changes all white spaces in the names 
+    site = str_replace_all(site, "'", ""),
+    outplant = "no")
+
+SC_coords_clean <- SC_coords %>%
+  dplyr::select(site, transect_id, latitude_decimal_degrees, longitude_decimal_degrees)%>%
+  mutate(outplant = case_when(str_detect(site, "eagle_bay") ~"yes", #add a column for outplant level
+                              #str_detect(site, "aguilar") ~"yes",      #not primary outplant
+                              str_detect(transect_id, "GOT01") ~"yes",
+                              #str_detect(transect_id, "EKE02") ~"yes", #not primary outplant
+                              str_detect(transect_id, "HSW01") ~"yes",
+                              TRUE ~ "no")) %>% #everything else = not outplant
+  mutate(source = "Storm_Coast") %>%
+  mutate(site = case_when(str_detect(transect_id, "EKE02") ~"edward_king_south", #change duplicate name of site that doesnt match up with any other sites
+                          TRUE ~ site))%>%
+  rename(latitude = latitude_decimal_degrees,
+         longitude = longitude_decimal_degrees)
+
+SC_coords <- SC_coords_clean[-2]
+#CHECK: one site missing???
+
+####RLS####
+#load RLS 2026 data 
+RLS_coords_2026 <- read_csv("data-raw/RLS_2026_only_bonus.csv")
+
+#clean
+RLS_coords_2026 <- janitor::clean_names(RLS_coords_2026) %>%
+  slice(-1) #remove first RLS row that is remnant RLS formatting
+
+#identify unique site locations (effingham west and Baeria north island south side)
+RLS_coords_clean <- RLS_coords_2026 %>%
+  distinct(site_name, site_no, latitude, longitude) %>% #notice  even if two transects at a single site the lat, long stays same so dont need depth!
+  rename(site = site_name)%>%
+  mutate(
+    site = str_to_lower(site),
+    site = str_replace_all(site, "\\s+", "_"), #changes all white spaces in the names 
+    site = str_replace_all(site, "'", ""),
+    outplant = "no")
+
+RLS_coords_2026 <- RLS_coords_clean %>%
+  mutate(outplant = case_when(str_detect(site, "eagle_bay") ~"yes", #add a column for outplant level
+                              #str_detect(site, "aguilar_point") ~"yes", #not primary outplant
+                              str_detect(site, "goby_town") ~"yes",
+                              str_detect(site, "black_fish_rock") ~"yes",
+                              TRUE ~ "no")) #everything else = not outplant
+
+#load RLS data 2021-2025 which contains two sites not included in the above
+RLS_coords_2025 <- read_csv("data-raw/RLS_2025.csv")
+
+#clean
+RLS_coords_2025 <- janitor::clean_names(RLS_coords_2025) 
+
+#identify unique site locations (effingham west and Baeria north island south side)
+RLS_coords_clean_2025 <- RLS_coords_2025 %>%
+  distinct(site_name, site_code, latitude, longitude) %>% #notice  even if two transects at a single site the lat, long stays same so dont need depth!
+  rename(site = site_name)%>%
+  rename(site_no = site_code)%>%
+  mutate(
+    site = str_to_lower(site),
+    site = str_replace_all(site, "\\s+", "_"), #changes all white spaces in the names 
+    site = str_replace_all(site, "'", ""),
+    outplant = "no")%>%
+  filter(site == "effingham_west" | site == "baeria_rocks_north_island_southside") 
+
+RLS_coords <- bind_rows(RLS_coords_clean_2025, RLS_coords_2026)%>%
+  dplyr::select(site, latitude, longitude, outplant) %>%
+  mutate(source = "RLS")
+
+####KCCA####
+KCCA_coords <- read_csv("data-raw/KCCA_RLS_all.csv")
+
+#clean
+KCCA_coords <- janitor::clean_names(KCCA_coords) 
+
+#identify unique site locations (effingham west and Baeria north island south side)
+KCCA_coords <- KCCA_coords %>%
+  distinct(site_name, latitude, longitude) %>%
+  rename(site = site_name)%>%
+  mutate(
+    site = str_to_lower(site),
+    site = str_replace_all(site, "\\s+", "_"), #changes all white spaces in the names 
+    site = str_replace_all(site, "'", ""),
+    outplant = "no") %>%
+  filter(site != "sand_town") %>%
+  mutate(source = "KCCA")
+
+#fix helby north lat long error
+KCCA_coords <- KCCA_coords %>%
+  mutate(latitude = if_else(site == "north_helby_rock", 48.855087, latitude),
+         longitude = if_else(site == "north_helby_rock", -125.166609, longitude))
+
+####DFO####
+#load data
+DFO_coords <- read.csv("data-raw/DFOKelp2021-2025.csv")
+# clean
+DFO_coords <- janitor::clean_names(DFO_coords)
+
+DFO_coords <- DFO_coords%>% 
+  rename(site = sites) %>%
+  mutate(site = str_to_lower(str_replace_all(site, " ", "_")), #tidy the site names
+         site = str_replace_all(site, "'", "")) %>%
+  mutate(outplant = case_when(str_detect(site, "scotts_bay") ~"yes", #add a column for outplant level
+                              str_detect(site, "grappler_mouth") ~"yes",
+                              TRUE ~ "no")) %>% #everything else = not outplant
+  mutate(source = "DFO") %>%
+  rename(latitude = latitude_decimal_degrees,  #change column names to match other dfs
+         longitude = longitude_decimal_degrees) %>%
+  filter(site != "new_taylor_island_2022", #remove for now while dont have GPS!
+         site != "new_flemming_112_2022",
+         site != "tzartus_116",        #filter these sites out as replaced in 2022
+         site != "taylor_island_2021",
+         site != "flemming_112_2021") 
+
+# CHECK: NEED TO ASK SANDIE FOR GPS OF NEW SITES AND GENERAL RUN DOWN OF SURVEY AREA ETC
+
+####Coordinates combined####
+coords <- rbind(JW_coords, DFO_coords, RLS_coords, KRI_coords, SC_coords, KCCA_coords)
+
+readr::write_csv(coords, file = "data-processed/coords.csv") #to save the processed data 
