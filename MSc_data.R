@@ -767,16 +767,15 @@ unique(abalone_density$site)
 # Coordinates ----
 
 ####JW + annual####
-JW_coords <- read.csv("data-raw/Barkley_Sound_Sites_Decimal_Degrees_EDS_sites.csv")
+JW_coords <- read.csv("data-raw/Barkley_Sound_Sites_Decimal_Degrees_EDS_sites_edits.csv")
 #must do this in order because of slice usage
 JW_coords <- janitor::clean_names(JW_coords)%>% 
   mutate(site = str_to_lower(str_replace_all(site, " ", "_")), #tidy the site names
          site = str_replace_all(site, "'", ""))%>%
   mutate(site = case_when(str_detect(site, "taylor_islet_annual") ~"taylor",
          TRUE ~ site)) %>%
-  filter(site != "self_point",  #remove random site until get gps
-         site != "helby_sw") %>% #remove place holder site for previous figure
-  slice(-20) %>% #remove ed_king_? which only had data from one year
+  filter(site != "helby_sw",  #remove place holder site for previous figure
+         site != "ed_king_?") %>% #remove ed_king_? which only had data from one year
   mutate(source = "Jane_Watson") %>%
   rename(latitude = latitude_decimal_degrees,  #change column names to match other dfs
          longitude = longitude_decimal_degrees)
@@ -823,8 +822,7 @@ SC_coords_clean <- SC_coords %>%
   rename(latitude = latitude_decimal_degrees,
          longitude = longitude_decimal_degrees)
 
-SC_coords <- SC_coords_clean[-2]
-#CHECK: one site missing???
+SC_coords <- SC_coords_clean[-2] #remove column that cannot bind with (transect ID)
 
 ####RLS####
 #load RLS 2026 data 
@@ -914,7 +912,7 @@ DFO_coords <- DFO_coords%>%
          longitude = longitude_decimal_degrees) %>%
   filter(site != "new_taylor_island_2022", #remove for now while dont have GPS!
          site != "new_flemming_112_2022",
-         site != "tzartus_116",        #filter these sites out as replaced in 2022
+         #site != "tzartus_116",        #filter these sites out as replaced in 2022
          site != "taylor_island_2021",
          site != "flemming_112_2021") 
 
@@ -924,3 +922,4 @@ DFO_coords <- DFO_coords%>%
 coords <- rbind(JW_coords, DFO_coords, RLS_coords, KRI_coords, SC_coords, KCCA_coords)
 
 readr::write_csv(coords, file = "data-processed/coords.csv") #to save the processed data 
+

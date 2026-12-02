@@ -2,11 +2,12 @@ site,latitude,longitude,outplant,source
 ship_islands,48.817667,-125.2305,no,Jane_Watson
 ed_king,48.821833,-125.216167,no,Jane_Watson
 w_ed_king,48.829833,-125.218667,no,Jane_Watson
-seppings,48.796833,-125.206167,no,Jane_Watson
+seppings,48.839917,-125.208933,no,Jane_Watson
 cape_beale,48.796833,-125.21,no,Jane_Watson
 lawton_point,48.800333,-125.19,no,Jane_Watson
 whittlestone,48.807167,-125.184667,no,Jane_Watson
 execution_rock,48.814333,-125.1785,no,Jane_Watson
+self_point,48.848483,-125.162583,no,Jane_Watson
 helby_island,48.855833,-125.1705,no,Jane_Watson
 scotts_bay,48.834333,-125.147167,yes,Jane_Watson
 aguillar_point,48.839,-125.142,no,Jane_Watson
@@ -23,6 +24,7 @@ wizard_islet_annual,48.858533,-125.16015,no,Jane_Watson
 scotts_bay,48.83465,-125.1472,yes,DFO
 flemming_114,48.89165,-125.115033,no,DFO
 breakers,48.8248,-125.161067,no,DFO
+tzartus_116,48.900917,-125.080867,no,DFO
 dixon,48.851717,-125.123367,no,DFO
 grappler_mouth,48.838917,-125.134917,yes,DFO
 flemming_turf_island,48.88495,-125.146967,no,DFO
