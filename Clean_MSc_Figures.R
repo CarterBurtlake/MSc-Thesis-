@@ -40,9 +40,1707 @@ library(ggspatial)
 library(sf) #geospatial package for points, lines, and polygons: to map the min distance from an outplant site
 library(geosphere) #to map the min distance from an outplant site
 library(igraph) #visualization
+library(ggnewscale) #to ensure we can have multiple fill layers in the distance from outplant map
 
 # 1. Fig 1: Map -----------------------------------------------
+coords <- read.csv("data-processed/coords.csv") #read in processed data from MSc_data script
 
+####Unify sites surveyed at the same location by different groups: IDENTIFY POTENTIALLY MATCHING SITES WITHIN 200 METRES ACCOUNTING FOR LAND BARRIERS####
+
+# Disclaimer, I relied on chatGPT for lots of the code in this section of my thesis. I verified every component, but was unfamiliar with any and all of this syntax prior to the use of AI
+
+# Load shapefile 
+hakai_map <- sf::st_read("data-raw/Hakai_coast/COAST_TEST2.shp") %>%
+  st_sf() %>%
+  st_set_crs(4326)
+
+# honestly not 100% sure what this does
+sf_use_s2(FALSE)
+
+# Define colours
+blue <- paste("#b9d1df", sep="")
+
+# transform coords into actually map-able coords
+coords_clean <- coords %>%
+  st_as_sf(coords = c("longitude", "latitude"),
+           remove = FALSE) %>%
+  st_set_crs(4326)%>%
+  mutate(
+    site_label = stringr::str_to_title(gsub("_", " ", site)))
+#151 observations match coords - great!
+
+#get coordinates into meters
+# Project site observations
+coords_projected <- coords_clean %>%
+  st_transform(32610)
+
+# Project coastline / land polygon
+hakai_projected <- hakai_map %>%
+  st_transform(32610)
+
+# Combine land polygons into one geometry
+land_union <- st_union(hakai_projected)
+
+#Identify sites that exist within 230 m of one another (roughly the size of wizard N island)
+nearby_sites <- st_is_within_distance(
+  coords_projected,
+  coords_projected,
+  dist = 230) #This is roughly the size of wizard north and also happens to be the size where sites that are named differently start to be included in the same site df 
+
+# Create dataframe of unique site pairs
+nearby_pairs <- data.frame(
+  pair = rep(
+    seq_along(nearby_sites),
+    lengths(nearby_sites)
+  ),
+  match = unlist(nearby_sites)
+) %>%
+  filter(pair < match) %>%
+  mutate(
+    site_1 = coords_clean$site[pair],
+    site_2 = coords_clean$site[match],
+    source_1 = coords_clean$source[pair],
+    source_2 = coords_clean$source[match])
+
+#calculate distance between each pair (this adds to the existing nearby_pairs df and calculates the distance between the sites)
+if (nrow(nearby_pairs) > 0) {
+  
+  nearby_pairs <- nearby_pairs %>%
+    mutate(
+      distance_m = as.numeric(
+        st_distance(
+          coords_projected[pair, ],
+          coords_projected[match, ],
+          by_element = TRUE
+        )
+      )
+    )
+  
+} else {
+  
+  nearby_pairs$distance_m <- numeric(0)
+  
+}
+
+#For sites that are considered as "paired" draw the lines between them so we can see how much land they cross
+
+if (nrow(nearby_pairs) > 0) {
+  
+  xy <- st_coordinates(coords_projected)
+  
+  site_lines <- st_sfc(
+    lapply(seq_len(nrow(nearby_pairs)), function(i) {
+      
+      st_linestring(
+        rbind(
+          xy[nearby_pairs$pair[i], ],
+          xy[nearby_pairs$match[i], ]
+        )
+      )
+      
+    }),
+    crs = st_crs(coords_projected)
+  )
+  
+#First calculate how much of the line created above crosses land
+ 
+  land_crossing <- vapply(
+    seq_along(site_lines),
+    function(i) {
+      
+      intersection <- st_intersection(
+        site_lines[i],
+        land_union
+      )
+      
+      if (length(intersection) == 0) {
+        return(0)
+      }
+      
+      sum(as.numeric(st_length(intersection)))
+      
+    },
+    numeric(1)
+  )
+  
+#set a preliminary amount of acceptable land to cross (less than 5m its still considered the same site!)
+  
+  nearby_pairs <- nearby_pairs %>%
+    mutate(
+      land_crossing_m = land_crossing,
+      
+      # Less than 5 m of land crossing = candidate
+      # for being on the same side
+      same_side = land_crossing_m < 5
+    )
+  
+} else {
+  
+  nearby_pairs <- nearby_pairs %>%
+    mutate(
+      land_crossing_m = numeric(0),
+      same_side = logical(0)
+    )
+  
+}
+
+#Isolate for sites that might be the same vs those that are certainly different
+
+same_side_sites <- nearby_pairs %>%
+  filter(same_side == TRUE) %>%
+  arrange(distance_m)
+
+opposite_side_sites <- nearby_pairs %>% 
+  filter(same_side == FALSE) %>%
+  arrange(distance_m)
+#notice this doesnt work too well. Many of these sites are the same site despite so much land overlap...
+
+#review where we are at
+# Number of nearby pairs
+cat("Total pairs within 230 m:", nrow(nearby_pairs), "\n")
+
+# Number of potentially matching pairs
+cat("Potentially matching pairs:", nrow(same_side_sites), "\n") #81 potentially the same sites
+
+# Number of pairs separated by land
+cat("Pairs crossing land:", nrow(opposite_side_sites), "\n") #41 apparently not the same site, but many still are its just they intersect with lots of rock...
+
+# View tables (commented out for script running)
+#View(same_side_sites)
+#View(opposite_side_sites)
+
+#Tinker with what we've got!
+##moving same source pairs to opposite_side_sites df
+# Identify pairs surveyed by the same source
+same_source_pairs <- same_side_sites %>%
+  filter(source_1 == source_2) # all of these besides wizard represent different sites
+
+# Remove these pairs from same_side_sites (should remove 3 of the 4 observations as referenced in same source pair)
+same_side_sites <- same_side_sites %>%
+  filter(
+    source_1 != source_2 |
+      grepl("wizard_islet_annual", site_1) |
+      grepl("wizard_islet_annual", site_2))
+#Worked! wizard stays as same size but others go to opposite sites
+
+# Add them to opposite_side_sites (should add 3 sites - but it adds the wizard site...)
+opposite_side_sites <- bind_rows(
+  opposite_side_sites,
+  same_source_pairs) %>%
+  arrange(distance_m)
+
+#lets manually remove that wizard site and others I can't code out
+##manually move sites arranged as different to same that have gps locations too close to land such that the code above assesses them as "oppposite" despite having similar aspect and being of different source origins
+
+# Identify sites of problem to manually return to the "same site" df
+manual_assessment <- opposite_side_sites %>%
+  filter((site_1 == "taylor_rock") & #keeps JW taylor annual separate from other sites
+           !(grepl("annual", site_1) | grepl("annual", site_2)) & 
+           (source_1 != source_2) |
+           (grepl("prasiola", site_1) | grepl("prasiola", site_2)) & #these both represent kiixin
+           !(grepl("second_beach_south", site_1) | grepl("second_beach_south", site_2)) |
+           (grepl("swiss", site_1) | grepl("swiss", site_2)) | #all swiss sites are same
+           (grepl("ship", site_1) | grepl("ship", site_2)) | #ship island gets pulled as same as bourd
+           (grepl("grappler", site_1) | grepl("grappler", site_2)) | #anything saying grappler is the same one of the gps points just intersects land
+           (grepl("north_helby_rock", site_1) | grepl("north_helby_rock", site_2)) | #same with north helby rock
+           (grepl("ed_king", site_1) | grepl("ed_king", site_2)) & #gps just on rocks
+           (grepl("edward_king_se", site_1) | grepl("edward_king_se", site_2)))
+
+#remove from opposite site df (should go down 13 sites)
+opposite_side_sites <- opposite_side_sites %>%
+  anti_join(
+    manual_assessment %>%
+      dplyr::select(pair, match),
+    by = c("pair", "match"))
+
+#add the sites pulled manually from the opposite df into the to same site df
+same_side_sites <- bind_rows(
+  same_side_sites,
+  manual_assessment
+) %>%
+  distinct(pair, match, .keep_all = TRUE) %>%
+  arrange(distance_m)
+#CHECK: dodgers and taylor RLS and SC still considered same site here... Fixed later...
+
+# Create a list of all original observations
+
+# Start with every observation in its own group
+coords_grouped <- coords_clean %>%
+  mutate(
+    observation_id = row_number(),
+    location_group = observation_id)
+
+# Order approved matching pairs by distance
+approved_pairs <- same_side_sites %>%
+  arrange(distance_m) %>%
+  dplyr::select(pair, match, distance_m)
+
+# Process approved pairs from closest to furthest
+for (i in seq_len(nrow(approved_pairs))) {
+  
+  id_1 <- approved_pairs$pair[i]
+  id_2 <- approved_pairs$match[i]
+  
+  # Identify current groups
+  group_1 <- coords_grouped$location_group[id_1]
+  group_2 <- coords_grouped$location_group[id_2]
+  
+  if (group_1 == group_2) next
+  
+  # Get all observations in each group
+  members_1 <- coords_grouped %>%
+    filter(location_group == group_1)
+  
+  members_2 <- coords_grouped %>%
+    filter(location_group == group_2)
+  
+  # Check for duplicate sources
+  duplicate_sources <- any(
+    members_1$source %in% members_2$source
+  )
+  
+  # Check whether BOTH groups belong to Wizard north
+  wizard_exception <- all(
+    grepl("wizard",
+          c(members_1$site, members_2$site),
+          ignore.case = TRUE)
+  )
+  
+  # Merge if sources are unique OR both groups are wizard north
+  if (!duplicate_sources || wizard_exception) {
+    
+    coords_grouped$location_group[
+      coords_grouped$location_group == group_2
+    ] <- group_1
+    
+  }
+}
+
+# Renumber groups consecutively
+coords_grouped <- coords_grouped %>%
+  mutate(
+    location_group = as.integer(
+      factor(location_group)
+    )
+  )
+
+#check and see if this worked
+group_check <- coords_grouped %>%
+  st_drop_geometry() %>%
+  group_by(location_group) %>%
+  summarise(
+    n_observations = n(),
+    n_sources = n_distinct(source),
+    sources = paste(sort(unique(source)), collapse = ", "),
+    sites = paste(sort(unique(site)), collapse = ", "),
+    .groups = "drop"
+  )
+
+View(group_check) #somehow this solves dodgers and Taylor issue for RLS SC?
+
+#make code to join all the names of the grouped sites to a single location in the group
+
+#Project coordinates into meters for distance calculations
+coords_projected <- coords_grouped %>%
+  st_transform(32610)
+
+
+# Find the most central observed GPS point in each group
+#    (spatial medoid = point with the smallest total distance
+#     to all other points in its group)
+
+central_sites <- lapply(
+  split(seq_len(nrow(coords_projected)),
+        coords_projected$location_group),
+  function(i) {
+    
+    group <- coords_projected[i, ]
+    
+    distances <- units::drop_units(
+      st_distance(group)
+    )
+    
+    group[which.min(rowSums(distances)), ]
+    
+  }
+) %>%
+  do.call(what = rbind)
+
+
+# Keep track of which sources and original site names
+#    contributed to each consolidated location
+
+site_metadata <- coords_grouped %>%
+  st_drop_geometry() %>%
+  group_by(location_group) %>%
+  summarise(
+    n_observations = n(),
+    
+    sources = paste(
+      sort(unique(source)),
+      collapse = ", "
+    ),
+    
+    original_site_names = paste(
+      sort(unique(site)),
+      collapse = ", "
+    ),
+    
+    .groups = "drop"
+  )
+
+
+#Combine central GPS points with group metadata
+
+coords_consolidated <- central_sites %>%
+  rename(
+    central_point_source = source
+  ) %>%
+  left_join(
+    site_metadata,
+    by = "location_group"
+  ) %>%
+  st_transform(4326)
+
+
+#Check results
+
+View(coords_consolidated)
+
+# 6. Order sites by nearest neighbour for mapping (starting at south most site)
+
+# Project coordinates into meters
+coords_ordered <- coords_consolidated %>%
+  st_transform(32610)
+
+# Extract coordinates
+xy <- st_coordinates(coords_ordered)
+
+# Calculate distance between every pair of sites
+dist_matrix <- units::drop_units(
+  st_distance(coords_ordered)
+)
+
+# Identify southernmost site (smallest Y coordinate)
+current <- which.min(xy[, "Y"])
+
+# Create vector to store site numbering
+site_order <- integer(nrow(coords_ordered))
+
+# Keep track of sites already visited
+visited <- rep(FALSE, nrow(coords_ordered))
+
+# Start numbering at southernmost site
+for (i in seq_len(nrow(coords_ordered))) {
+  
+  site_order[current] <- i
+  
+  visited[current] <- TRUE
+  
+  # Stop if all sites have been numbered
+  if (i == nrow(coords_ordered)) break
+  
+  # Find the closest unvisited site
+  remaining <- which(!visited)
+  
+  current <- remaining[
+    which.min(dist_matrix[current, remaining])
+  ]
+}
+
+# Add numbering back to original dataset
+coords_consolidated <- coords_consolidated %>%
+  mutate(site_number = site_order)
+
+#check numbering 
+site_lookup <- coords_consolidated %>%
+  st_drop_geometry() %>%
+  dplyr::select(
+    site_number,
+    location_group,
+    site,
+    sources,
+    longitude,
+    latitude
+  ) %>%
+  arrange(site_number)
+
+View(site_lookup) #upon review all sites are organized as intended 
+#the above code correctly identifies nearby sites (within 230m) -> sees if it intersects a significant amount of land (if so but its a gps mistake that gets manually fixed) -> checks if they are close but surveyed by the same source and therefore distinct sites -> takes the final "same_site" list and groups all sites under a common name (the most central one)
+
+####Match average density to unified site names####
+# Create lookup table connecting original names to consolidated names
+site_lookup <- coords_consolidated %>%
+  dplyr::select(site_label, original_site_names, location_group, outplant, geometry) %>%
+  distinct() %>%
+  separate_rows(original_site_names, sep = ",\\s*") %>%
+  mutate(
+    original_site_names = str_trim(original_site_names),
+    original_site_names = str_to_lower(original_site_names)
+  ) %>%
+  distinct(original_site_names, .keep_all = TRUE)
+
+View(site_lookup)
+
+#just use 2021-2026 data (past 5 years)
+Average_density_2020s <- read.csv("data-processed/all_abalone_density.csv") %>%
+  filter(year > 2020) %>%
+  filter(site != "new_taylor_island_2022", #remove for now while dont have GPS!
+         site != "new_flemming_112_2022",
+         site != "taylor_island_2021", #filter these sites out permanently as replaced in 2022
+         site != "flemming_112_2021",
+         site != "ed_king_?") #site removed for patchy surveying
+
+#join the abalone data with gps, note there should be 354 entries to match all the density scores in that data file
+abalone_density_consolidated_coords <- Average_density_2020s %>%
+  mutate(
+    site_original = site,
+    site_match = str_to_lower(str_trim(site))) %>%
+  left_join(site_lookup, by = c("site_match" = "original_site_names")) %>%
+  mutate(site = coalesce(site_label, site_original)) %>%
+  dplyr::select(-site_match, -site_label)%>%
+  st_as_sf()
+
+#View(abalone_density_consolidated_coords)
+#they match 354 observations so all data points are accounted for with GPS locations
+
+#Get an average abalone score across data sets for a given site
+# CHECK: THIS IS GOING TO BE MORE HEAVILY WEIGHTED BY RLS DATA AND DFO DATA THAN STORMCOAST AND JW DATA
+average_abalone_density_site <- abalone_density_consolidated_coords %>%
+  group_by(site, outplant) %>%
+  summarise(average_density = mean(site_mean_density), #calculate density average across all years of study across all studies
+            number_surveys = n(), #tell us how different surveys go into the average
+            number_surveyors = n_distinct(source), #tell us how different surveys go into the average
+            .groups = "drop")
+
+#Lets see how the two lists compare
+setdiff(site_lookup$site_label, average_abalone_density_site$site) #need to test both ways as this is a unidirectional test
+
+setdiff(average_abalone_density_site$site, site_lookup$site_label)
+#perfect, no differences detected in the site list. 
+#CHECK: We are just missing the updated GPS from DFO
+
+####Weighted average per site: Nov26th, 2026####
+#okay so we can't simply do what we did above, we need to take a weighted average
+
+# Combine all survey types within site-year
+Site_Year_Density <- abalone_density_consolidated_coords %>%
+  group_by(site, year) %>%
+  summarise(
+    total_area = sum(survey_area_m2, na.rm = TRUE),
+    
+    site_year_density = sum(
+      site_mean_density * survey_area_m2,
+      na.rm = TRUE
+    ) / total_area,
+    
+    n_sources = n_distinct(source),
+    n_methods = n_distinct(method),
+    
+    .groups = "drop"
+  )
+
+#create a df that weights the density score within each year
+Year_Site_Average_Density <- Site_Year_Density %>%
+  group_by(site) %>%
+  summarise(
+    site_mean_density = mean(site_year_density, na.rm = TRUE),
+    site_sd_density = sd(site_year_density, na.rm = TRUE),
+    number_years = n_distinct(year),
+    .groups = "drop")
+#this doesn't solve the issue that one year might be the only year generating the average
+
+#Try pooling the averages across all years to dilute this effect?
+Overall_Site_Average_Density <- abalone_density_consolidated_coords %>%
+  filter(
+    !is.na(site_mean_density),
+    !is.na(survey_area_m2),
+    survey_area_m2 > 0
+  ) %>%
+  group_by(site) %>%
+  summarise(
+    outplant = first(outplant),
+    total_area_surveyed = sum(survey_area_m2),
+    total_abalone_equivalent = sum(
+      site_mean_density * survey_area_m2
+    ),
+    site_mean_density = total_abalone_equivalent /
+      total_area_surveyed,
+    number_of_years = n_distinct(year),
+    number_of_surveys = n(),
+    number_of_sources = n_distinct(source),
+    .groups = "drop")
+#still does not preform super well... I think the main issue we cannot get around is that some sites survey a lot less area and by a less diverse cast of surveyors, whereas others survey a huge amount of area by a very diverse cast. Maybe just provide some filter justification? More than 1 survey done, more than one surveyor, more than a total area of 100m?
+
+Overall_Site_Average_Density_Filtered <- Overall_Site_Average_Density %>%
+  filter(number_of_surveys > 1,#not possible to weight the density score for single surveys
+         number_of_sources > 1, #diverse survey group (if remove this layer you get 47 observations)
+         #this removes all the broken group sites and Baeria by product of just having RLS survey 
+         total_area_surveyed > 99) #non-comparable density scores between DFO + SC sites only
+
+#here we go from 95 -> 31 sites but we can be more confident in the averaged information?
+
+####Making map####
+#chat fix map
+# Create map
+map <- function(lat_min, lat_max, long_min, long_max,
+                coord_data, nh4_var = NULL, kelp_var, point_size, map_file,
+                white_background = TRUE, invert = FALSE) {
+  
+  # Invert land and sea colours
+  if(invert == FALSE){
+    sea <- blue
+    land <- "white"
+  }
+  
+  if(invert == TRUE){
+    sea <- "white"
+    land <- blue
+  }
+  
+  # Specify black or white background
+  if(white_background == TRUE){
+    background <- "white"
+    features <- "black"
+  }
+  
+  if(white_background == FALSE){
+    background <- "black"
+    features <- "white"
+  }
+  
+  # Create map
+  p <- ggplot() +
+    
+    # Add land
+    geom_sf(
+      data = map_file,
+      fill = land,
+      colour = sea
+    ) +
+    
+    # Non-outplant sites (background)
+    geom_sf(
+      data = coord_data %>% filter(outplant == "no"),
+      alpha = 0.9,
+      size = point_size,
+      stroke = 1,
+      show.legend = c(
+        fill = TRUE,
+        shape = FALSE,
+        colour = FALSE
+      ),
+      aes(
+        fill = {{nh4_var}},
+        shape = outplant,
+        colour = outplant
+      )
+    ) +
+    
+    # Outplant sites (foreground)
+    geom_sf(
+      data = coord_data %>% filter(outplant == "yes"),
+      alpha = 1,
+      size = point_size,
+      stroke = 1,
+      show.legend = c(
+        fill = TRUE,
+        shape = FALSE,
+        colour = FALSE
+      ),
+      aes(
+        fill = {{nh4_var}},
+        shape = outplant,
+        colour = outplant
+      )
+    ) +
+    
+    # Separate legend-only points
+    geom_point(
+      data = data.frame(
+        x = c(long_min - 1, long_min - 1),
+        y = c(lat_min - 1, lat_min - 1),
+        outplant = factor(
+          c("yes", "no"),
+          levels = c("yes", "no")
+        )
+      ),
+      aes(
+        x = x,
+        y = y,
+        shape = outplant,
+        colour = outplant
+      ),
+      inherit.aes = FALSE,
+      fill = NA,
+      size = 3,
+      stroke = 1,
+      show.legend = TRUE
+    ) +
+    
+    # Abalone density scale
+    viridis::scale_fill_viridis(
+      option = "magma",
+      direction = -1
+    ) +
+    
+    # Map boundaries
+    coord_sf(
+      xlim = c(long_min, long_max),
+      ylim = c(lat_min, lat_max),
+      expand = FALSE
+    ) +
+    
+    # Legend labels
+    labs(
+      fill = expression("Abalone density (" * m^-2 * ")"),
+      shape = "Outplant status"
+    ) +
+    
+    # Outplant shapes
+    scale_shape_manual(
+      name = "Outplant status",
+      values = c(
+        "yes" = 23,
+        "no" = 21
+      ),
+      breaks = c("yes", "no"),
+      labels = c("Yes", "No"),
+      drop = FALSE
+    ) +
+    
+    # Outplant outline colours
+    scale_colour_manual(
+      values = c(
+        "yes" = "#CD64B5FF",
+        "no" = "grey65"
+      ),
+      breaks = c("yes", "no"),
+      guide = "none"
+    ) +
+    
+    # Legend positioning and appearance
+    guides(
+      shape = guide_legend(
+        title.position = "top",
+        title.hjust = 0.5,
+        label.position = "right",
+        direction = "horizontal",
+        nrow = 1,
+        order = 2,
+        override.aes = list(
+          colour = c("#CD64B5FF", "grey65"),
+          fill = NA,
+          shape = c(23, 21),
+          alpha = 1,
+          size = 3,
+          stroke = 1
+        )
+      ),
+      
+      fill = guide_colorbar(
+        title.position = "top",
+        title.hjust = 0.5,
+        direction = "horizontal",
+        barwidth = grid::unit(8, "cm"),
+        barheight = grid::unit(0.5, "cm"),
+        frame.colour = features,
+        ticks.colour = features,
+        order = 1
+      )
+    ) +
+    
+    # Themes
+    theme_bw() +
+    theme(
+      panel.background = element_rect(fill = sea),
+      panel.grid.major = element_line(color = sea),
+      panel.border = element_rect(fill = NA, colour = features),
+      axis.title = element_blank(),
+      axis.text = element_blank(),
+      axis.ticks = element_blank(),
+      axis.ticks.length = grid::unit(0, "pt"),
+      plot.margin = grid::unit(c(0, 0, 0, 0), "mm"),
+      
+      legend.background = element_rect(
+        color = NA,
+        fill = background
+      ),
+      
+      legend.key = element_rect(
+        color = background,
+        fill = background
+      ),
+      
+      legend.key.size = grid::unit(1.2, "lines"),
+      
+      legend.text = element_text(
+        size = 8,
+        color = features
+      ),
+      
+      legend.title = element_text(
+        size = 24,
+        color = features
+      ),
+      
+      legend.position = "right",
+      legend.direction = "vertical",
+      legend.box = "vertical",
+      legend.box.just = "center",
+      legend.justification = "center",
+      
+      strip.background = element_rect(
+        fill = "grey30",
+        color = "grey10"
+      ),
+      
+      strip.text.x = element_text(
+        size = 30,
+        color = features
+      ),
+      
+      strip.text.y = element_text(
+        size = 30,
+        color = features,
+        angle = -90
+      ),
+      
+      plot.background = element_rect(
+        color = background,
+        fill = background
+      )
+    ) +
+    
+    # Scale bar - bottom right
+    annotation_scale(
+      location = "br",
+      width_hint = 0.2,
+      pad_x = grid::unit(0.1, "in"),
+      pad_y = grid::unit(0.05, "in")
+    ) +
+    
+    # North arrow - bottom right
+    annotation_north_arrow(
+      location = "br",
+      which_north = "true",
+      pad_x = grid::unit(0.01, "in"),
+      pad_y = grid::unit(0.15, "in"),
+      style = north_arrow_fancy_orienteering
+    )
+  
+  return(p)
+}
+
+#Make a map (weighted average no filter)#
+Map_Figure <- map(
+  lat_min = 48.73,
+  lat_max = 49.00,
+  long_min = -125.4,
+  long_max = -124.99,
+  coord_data = Overall_Site_Average_Density,
+  nh4_var = site_mean_density,
+  point_size = 3,
+  kelp_var = outplant,
+  map_file = hakai_map)
+Map_Figure
+
+#Export map at 1200 DPI
+ggsave(
+  filename = "figures/MSc/2021-2026_Abalone_Density_Map.png",
+  plot = Map_Figure,
+  width = 20,
+  height = 18,
+  units = "cm",
+  dpi = 1200,
+  bg = "white")
+
+
+#Make a map (weighted average with filter)
+Map_Figure_Filtered <- map(
+  lat_min = 48.79,
+  lat_max = 48.96,
+  long_min = -125.26,
+  long_max = -125,
+  coord_data = Overall_Site_Average_Density_Filtered,
+  nh4_var = site_mean_density,
+  point_size = 3,
+  kelp_var = outplant,
+  map_file = hakai_map)
+Map_Figure_Filtered
+#again, this seems to be inflated on the factor of if there were few survey groups and if SC surveyed the site
+
+#Export map at 1200 DPI
+ggsave(
+  filename = "figures/MSc/2021-2026_Abalone_Density_Map_Filtered.png",
+  plot = Map_Figure_Filtered,
+  width = 20,
+  height = 18,
+  units = "cm",
+  dpi = 1200,
+  bg = "white")
+
+####Map of distance from outplant site via water (non-filtered)####
+#Transform data to UTM Zone 10N 
+
+sites <- st_transform(Overall_Site_Average_Density, 26910) %>%
+  st_cast("POINT")
+land <- st_transform(hakai_map, 26910)
+
+#extract site coordinates
+table(st_geometry_type(sites))
+
+outplants <- sites %>%
+  filter(outplant == "yes")
+
+#Create a 100 m raster covering the map
+
+map_extent <- st_as_sfc(st_bbox(c(
+  xmin = -125.4,
+  xmax = -124.99,
+  ymin = 48.73,
+  ymax = 49.00
+), crs = st_crs(4326))) %>%
+  st_transform(26910)
+
+bb <- st_bbox(map_extent)
+
+water_raster <- raster(
+  xmn = bb["xmin"],
+  xmx = bb["xmax"],
+  ymn = bb["ymin"],
+  ymx = bb["ymax"],
+  resolution = 100,
+  crs = "EPSG:26910"
+)
+
+#Identify land and water cells
+
+# Rasterize land polygons
+land_raster <- rasterize(
+  as(land, "Spatial"),
+  water_raster,
+  field = 1,
+  background = NA
+)
+
+# Start with all cells classified as water
+water_raster[] <- 1
+
+# Land cells are made impassable (NA)
+water_raster[!is.na(land_raster[])] <- NA
+
+#Create water-only movement network
+
+# Use 4-direction movement to prevent diagonal corner-cutting
+water_transition <- transition(
+  water_raster,
+  transitionFunction = function(x) 1,
+  directions = 4
+)
+
+# Correct for distances between cells
+water_transition <- geoCorrection(
+  water_transition,
+  type = "c",
+  multpl = FALSE
+)
+
+#Create coordinates for all water cells 
+
+water_cells <- which(!is.na(water_raster[]))
+
+water_cell_coordinates <- xyFromCell(
+  water_raster,
+  water_cells
+)
+
+#Snap outplant locations to nearest water cells
+
+outplant_coordinates_original <- st_coordinates(outplants)
+
+outplant_coordinates_snapped <- outplant_coordinates_original
+
+for(i in seq_len(nrow(outplant_coordinates_original))) {
+  
+  nearest_water <- which.min(
+    sqrt(
+      (water_cell_coordinates[, 1] -
+         outplant_coordinates_original[i, 1])^2 +
+        (water_cell_coordinates[, 2] -
+           outplant_coordinates_original[i, 2])^2
+    )
+  )
+  
+  outplant_coordinates_snapped[i, ] <-
+    water_cell_coordinates[nearest_water, ]
+}
+
+# Calculate how far each outplant was snapped
+outplant_snap_distance_m <- sqrt(
+  rowSums(
+    (outplant_coordinates_original -
+       outplant_coordinates_snapped)^2
+  )
+)
+
+outplants$snap_distance_m <- outplant_snap_distance_m
+
+#Calculate water-route distance from each outplant
+
+distance_surfaces <- lapply(
+  seq_len(nrow(outplants)),
+  function(i) {
+    
+    accCost(
+      water_transition,
+      outplant_coordinates_snapped[i, , drop = FALSE]
+    )
+  }
+)
+
+# Explicitly assign CRS to each distance surface
+distance_surfaces <- lapply(
+  distance_surfaces,
+  function(r) {
+    crs(r) <- crs(water_raster)
+    r
+  }
+)
+
+#Find the shortest water route to ANY outplant
+
+distance_stack <- stack(distance_surfaces)
+
+water_distance_raster <- calc(
+  distance_stack,
+  fun = function(x) {
+    if(all(is.na(x))) {
+      NA_real_
+    } else {
+      min(x, na.rm = TRUE)
+    }
+  }
+)
+
+# Explicitly preserve CRS
+crs(water_distance_raster) <- crs(water_raster)
+
+#Snap monitoring sites to nearest water cells
+
+site_coordinates_original <- st_coordinates(sites)
+
+#these should return 90 (or the number of sites in the sites df)
+nrow(sites)
+nrow(site_coordinates_original)
+
+site_coordinates_snapped <- site_coordinates_original
+
+for(i in seq_len(nrow(site_coordinates_original))) {
+  
+  nearest_water <- which.min(
+    sqrt(
+      (water_cell_coordinates[, 1] -
+         site_coordinates_original[i, 1])^2 +
+        (water_cell_coordinates[, 2] -
+           site_coordinates_original[i, 2])^2
+    )
+  )
+  
+  site_coordinates_snapped[i, ] <-
+    water_cell_coordinates[nearest_water, ]
+}
+
+# Calculate distance monitoring sites were snapped
+sites$snap_distance_m <- sqrt(
+  rowSums(
+    (site_coordinates_original -
+       site_coordinates_snapped)^2
+  )
+)
+
+#Extract water-route distances at monitoring sites
+
+sites$distance_km <- extract(
+  water_distance_raster,
+  site_coordinates_snapped
+) / 1000
+
+#Reproject distance raster for plotting
+
+water_distance_raster_ll <- projectRaster(
+  water_distance_raster,
+  crs = CRS("+proj=longlat +datum=WGS84 +no_defs"),
+  method = "ngb"
+)
+
+#Convert distance raster to dataframe
+
+names(water_distance_raster_ll) <- "distance_km"
+
+distance_grid <- rasterToPoints(
+  water_distance_raster_ll,
+  spatial = FALSE
+) %>%
+  as.data.frame() %>%
+  rename(
+    longitude = x,
+    latitude = y
+  ) %>%
+  filter(!is.na(distance_km))
+
+#Check snapping distances
+
+# Outplants
+outplants %>%
+  st_drop_geometry() %>%
+  dplyr::select(site, snap_distance_m) %>%
+  arrange(desc(snap_distance_m))
+
+# Monitoring sites
+sites %>%
+  st_drop_geometry() %>%
+  dplyr::select(site, outplant, snap_distance_m, distance_km) %>%
+  arrange(desc(snap_distance_m))
+
+# Summary of snapping distances
+summary(sites$snap_distance_m)
+summary(outplants$snap_distance_m)
+
+#to graph
+#convert water distance to sf
+grid_water <- st_as_sf(
+  distance_grid,
+  coords = c("longitude", "latitude"),
+  crs = 4326
+) %>%
+  st_transform(26910)
+
+# Define your original map extent in longitude/latitude
+map_extent <- st_as_sfc(
+  st_bbox(
+    c(
+      xmin = -125.4,
+      xmax = -124.99,
+      ymin = 48.73,
+      ymax = 49.00
+    ),
+    crs = st_crs(4326)
+  )
+) %>%
+  st_transform(26910)
+
+# Extract projected map limits
+map_bounds <- st_bbox(map_extent)
+
+# Convert the original projected water-distance raster to a dataframe
+water_distance_points <- raster::rasterToPoints(
+  water_distance_raster,
+  spatial = FALSE
+) %>%
+  as.data.frame()
+
+# Rename raster columns
+names(water_distance_points) <- c("x", "y", "distance_m")
+
+# Convert distance from metres to kilometres
+water_distance_points <- water_distance_points %>%
+  mutate(distance_km = distance_m / 1000)
+
+#Map
+Distance_Map_Water <- ggplot() +
+  
+  # Water-distance surface
+  geom_raster(
+    data = water_distance_points,
+    aes(
+      x = x,
+      y = y,
+      fill = distance_km
+    )
+  ) +
+  
+  scale_fill_viridis_c(
+    option = "mako",
+    direction = -1,
+    name = "Water distance to\nnearest outplant (km)"
+  ) +
+  
+  # Land overlay
+  geom_sf(
+    data = land,
+    fill = "white",
+    colour = "grey55",
+    linewidth = 0.15
+  ) +
+  ggnewscale::new_scale_fill() +
+  # Monitoring sites
+  geom_sf(
+    data = sites,
+    aes(
+      fill = site_mean_density,
+      shape = outplant,
+      colour = outplant
+    ),
+    size = 3,
+    stroke = 0.9,
+    alpha = 1
+  ) +
+  
+  # Density fill scale
+  scale_fill_viridis_c(
+    option = "magma",
+    name = "Abalone density",
+    na.value = "white"
+  ) +
+  
+  # Outplant shapes
+  scale_shape_manual(
+    values = c(
+      "yes" = 23,  # Triangle
+      "no" = 21    # Circle
+    ),
+    name = "Outplant",
+    breaks = c("yes", "no"),
+    labels = c("Yes", "No")
+  ) +
+  
+  # Outplant border colours
+  scale_colour_manual(
+    values = c(
+      "yes" = "#CD64B5FF",
+      "no" = "grey65"
+    ),
+    name = "Outplant",
+    breaks = c("yes", "no"),
+    labels = c("Yes", "No")
+  ) +
+  
+  coord_sf(
+    crs = st_crs(26910),
+    default_crs = st_crs(26910),
+    xlim = c(map_bounds["xmin"], map_bounds["xmax"]),
+    ylim = c(map_bounds["ymin"], map_bounds["ymax"]),
+    expand = FALSE
+  ) +
+  
+  labs(
+    x = NULL,
+    y = NULL
+  ) +
+  
+  theme_bw() +
+  
+  theme(
+    panel.background = element_rect(fill = "white"),
+    panel.grid = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    legend.position = "bottom",
+    legend.title = element_text(size = 11, face = "bold"),
+    legend.text = element_text(size = 10),
+    plot.margin = margin(5, 5, 5, 5, "mm")
+  )
+
+Distance_Map_Water
+
+
+
+####Map of distance from outplant site via water (filtered)####
+#Transform data to UTM Zone 10N 
+
+sites <- st_transform(Overall_Site_Average_Density_Filtered, 26910) %>%
+  st_cast("POINT")
+land <- st_transform(hakai_map, 26910)
+
+#extract site coordinates
+table(st_geometry_type(sites))
+
+outplants <- sites %>%
+  filter(outplant == "yes")
+
+#Create a 100 m raster covering the map
+
+map_extent <- st_as_sfc(st_bbox(c(
+  xmin = -125.26,
+  xmax = -125,
+  ymin = 48.79,
+  ymax = 48.96
+), crs = st_crs(4326))) %>%
+  st_transform(26910)
+
+bb <- st_bbox(map_extent)
+
+water_raster <- raster(
+  xmn = bb["xmin"],
+  xmx = bb["xmax"],
+  ymn = bb["ymin"],
+  ymx = bb["ymax"],
+  resolution = 100,
+  crs = "EPSG:26910"
+)
+
+#Identify land and water cells
+
+# Rasterize land polygons
+land_raster <- rasterize(
+  as(land, "Spatial"),
+  water_raster,
+  field = 1,
+  background = NA
+)
+
+# Start with all cells classified as water
+water_raster[] <- 1
+
+# Land cells are made impassable (NA)
+water_raster[!is.na(land_raster[])] <- NA
+
+#Create water-only movement network
+
+# Use 4-direction movement to prevent diagonal corner-cutting
+water_transition <- transition(
+  water_raster,
+  transitionFunction = function(x) 1,
+  directions = 4
+)
+
+# Correct for distances between cells
+water_transition <- geoCorrection(
+  water_transition,
+  type = "c",
+  multpl = FALSE
+)
+
+#Create coordinates for all water cells 
+
+water_cells <- which(!is.na(water_raster[]))
+
+water_cell_coordinates <- xyFromCell(
+  water_raster,
+  water_cells
+)
+
+#Snap outplant locations to nearest water cells
+
+outplant_coordinates_original <- st_coordinates(outplants)
+
+outplant_coordinates_snapped <- outplant_coordinates_original
+
+for(i in seq_len(nrow(outplant_coordinates_original))) {
+  
+  nearest_water <- which.min(
+    sqrt(
+      (water_cell_coordinates[, 1] -
+         outplant_coordinates_original[i, 1])^2 +
+        (water_cell_coordinates[, 2] -
+           outplant_coordinates_original[i, 2])^2
+    )
+  )
+  
+  outplant_coordinates_snapped[i, ] <-
+    water_cell_coordinates[nearest_water, ]
+}
+
+# Calculate how far each outplant was snapped
+outplant_snap_distance_m <- sqrt(
+  rowSums(
+    (outplant_coordinates_original -
+       outplant_coordinates_snapped)^2
+  )
+)
+
+outplants$snap_distance_m <- outplant_snap_distance_m
+
+#Calculate water-route distance from each outplant
+
+distance_surfaces <- lapply(
+  seq_len(nrow(outplants)),
+  function(i) {
+    
+    accCost(
+      water_transition,
+      outplant_coordinates_snapped[i, , drop = FALSE]
+    )
+  }
+)
+
+# Explicitly assign CRS to each distance surface
+distance_surfaces <- lapply(
+  distance_surfaces,
+  function(r) {
+    crs(r) <- crs(water_raster)
+    r
+  }
+)
+
+#Find the shortest water route to ANY outplant
+
+distance_stack <- stack(distance_surfaces)
+
+water_distance_raster <- calc(
+  distance_stack,
+  fun = function(x) {
+    if(all(is.na(x))) {
+      NA_real_
+    } else {
+      min(x, na.rm = TRUE)
+    }
+  }
+)
+
+# Explicitly preserve CRS
+crs(water_distance_raster) <- crs(water_raster)
+
+#Snap monitoring sites to nearest water cells
+
+site_coordinates_original <- st_coordinates(sites)
+
+#these should return 31 (or the number of sites in the sites df)
+nrow(sites)
+nrow(site_coordinates_original)
+
+site_coordinates_snapped <- site_coordinates_original
+
+for(i in seq_len(nrow(site_coordinates_original))) {
+  
+  nearest_water <- which.min(
+    sqrt(
+      (water_cell_coordinates[, 1] -
+         site_coordinates_original[i, 1])^2 +
+        (water_cell_coordinates[, 2] -
+           site_coordinates_original[i, 2])^2
+    )
+  )
+  
+  site_coordinates_snapped[i, ] <-
+    water_cell_coordinates[nearest_water, ]
+}
+
+# Calculate distance monitoring sites were snapped
+sites$snap_distance_m <- sqrt(
+  rowSums(
+    (site_coordinates_original -
+       site_coordinates_snapped)^2
+  )
+)
+
+#Extract water-route distances at monitoring sites
+
+sites$distance_km <- extract(
+  water_distance_raster,
+  site_coordinates_snapped
+) / 1000
+
+#Reproject distance raster for plotting
+
+water_distance_raster_ll <- projectRaster(
+  water_distance_raster,
+  crs = CRS("+proj=longlat +datum=WGS84 +no_defs"),
+  method = "ngb"
+)
+
+#Convert distance raster to dataframe
+
+names(water_distance_raster_ll) <- "distance_km"
+
+distance_grid <- rasterToPoints(
+  water_distance_raster_ll,
+  spatial = FALSE
+) %>%
+  as.data.frame() %>%
+  rename(
+    longitude = x,
+    latitude = y
+  ) %>%
+  filter(!is.na(distance_km))
+
+#Check snapping distances
+
+# Outplants
+outplants %>%
+  st_drop_geometry() %>%
+  dplyr::select(site, snap_distance_m) %>%
+  arrange(desc(snap_distance_m))
+
+# Monitoring sites
+sites %>%
+  st_drop_geometry() %>%
+  dplyr::select(site, outplant, snap_distance_m, distance_km) %>%
+  arrange(desc(snap_distance_m))
+
+# Summary of snapping distances
+summary(sites$snap_distance_m)
+summary(outplants$snap_distance_m)
+
+#to graph
+#convert water distance to sf
+grid_water <- st_as_sf(
+  distance_grid,
+  coords = c("longitude", "latitude"),
+  crs = 4326
+) %>%
+  st_transform(26910)
+
+# Define your original map extent in longitude/latitude
+map_extent <- st_as_sfc(
+  st_bbox(
+    c(
+      xmin = -125.26,
+      xmax = -125,
+      ymin = 48.79,
+      ymax = 48.96
+    ),
+    crs = st_crs(4326)
+  )
+) %>%
+  st_transform(26910)
+
+# Extract projected map limits
+map_bounds <- st_bbox(map_extent)
+
+# Convert the original projected water-distance raster to a dataframe
+water_distance_points <- raster::rasterToPoints(
+  water_distance_raster,
+  spatial = FALSE
+) %>%
+  as.data.frame()
+
+# Rename raster columns
+names(water_distance_points) <- c("x", "y", "distance_m")
+
+# Convert distance from metres to kilometres
+water_distance_points <- water_distance_points %>%
+  mutate(distance_km = distance_m / 1000)
+
+
+# Map
+Distance_Map_Water_Filtered <- ggplot() +
+  
+  # Water-distance surface
+  geom_raster(
+    data = water_distance_points,
+    aes(
+      x = x,
+      y = y,
+      fill = distance_km
+    )
+  ) +
+  
+  # Water-distance colour scale
+  scale_fill_viridis_c(
+    option = "mako",
+    direction = -1,
+    name = "Distance to\nnearest outplant (km)",
+    guide = guide_colorbar(
+      title.position = "top",
+      title.hjust = 0.5,
+      direction = "horizontal",
+      barwidth = grid::unit(8, "cm"),
+      barheight = grid::unit(0.5, "cm"),
+      order = 3
+    )
+  ) +
+  
+  # Land overlay
+  geom_sf(
+    data = land,
+    fill = "white",
+    colour = "grey55",
+    linewidth = 0.15
+  ) +
+  
+  # Separate fill scale for abalone density
+  ggnewscale::new_scale_fill() +
+  
+  # Non-outplant sites (background)
+  geom_sf(
+    data = sites %>% filter(outplant == "no"),
+    aes(
+      fill = site_mean_density,
+      shape = outplant,
+      colour = outplant
+    ),
+    size = 3,
+    stroke = 1,
+    alpha = 1,
+    show.legend = c(
+      fill = TRUE,
+      shape = FALSE,
+      colour = FALSE
+    )
+  ) +
+  
+  # Outplant sites (foreground)
+  geom_sf(
+    data = sites %>% filter(outplant == "yes"),
+    aes(
+      fill = site_mean_density,
+      shape = outplant,
+      colour = outplant
+    ),
+    size = 3,
+    stroke = 1,
+    alpha = 1,
+    show.legend = c(
+      fill = TRUE,
+      shape = FALSE,
+      colour = FALSE
+    )
+  ) +
+  
+  # Separate legend-only points
+  geom_point(
+    data = data.frame(
+      x = c(
+        as.numeric(map_bounds["xmin"]) - 1000,
+        as.numeric(map_bounds["xmin"]) - 1000
+      ),
+      y = c(
+        as.numeric(map_bounds["ymin"]) - 1000,
+        as.numeric(map_bounds["ymin"]) - 1000
+      ),
+      outplant = factor(
+        c("yes", "no"),
+        levels = c("yes", "no")
+      )
+    ),
+    aes(
+      x = x,
+      y = y,
+      shape = outplant,
+      colour = outplant
+    ),
+    inherit.aes = FALSE,
+    fill = NA,
+    size = 3,
+    stroke = 1,
+    show.legend = TRUE
+  ) +
+  
+  # Abalone density colour scale
+  viridis::scale_fill_viridis(
+    option = "mako",
+    direction = 1,
+    name = expression("Abalone density (" * m^-2 * ")")
+  ) +
+  
+  # Map boundaries
+  coord_sf(
+    crs = st_crs(26910),
+    default_crs = st_crs(26910),
+    xlim = c(map_bounds["xmin"], map_bounds["xmax"]),
+    ylim = c(map_bounds["ymin"], map_bounds["ymax"]),
+    expand = FALSE
+  ) +
+  
+  # Legend labels
+  labs(
+    shape = "Outplant status"
+  ) +
+  
+  # Outplant shapes
+  scale_shape_manual(
+    name = "Outplant status",
+    values = c(
+      "yes" = 23,
+      "no" = 21
+    ),
+    breaks = c("yes", "no"),
+    labels = c("Yes", "No"),
+    drop = FALSE
+  ) +
+  
+  # Outplant outline colours
+  scale_colour_manual(
+    values = c(
+      "yes" = "#CD64B5FF",
+      "no" = "grey65"
+    ),
+    breaks = c("yes", "no"),
+    guide = "none"
+  ) +
+  
+  # Legend positioning and appearance
+  guides(
+    fill = guide_colorbar(
+      title.position = "top",
+      title.hjust = 0.5,
+      direction = "horizontal",
+      barwidth = grid::unit(8, "cm"),
+      barheight = grid::unit(0.5, "cm"),
+      order = 2
+    ),
+    
+    shape = guide_legend(
+      title.position = "top",
+      title.hjust = 0.5,
+      label.position = "right",
+      direction = "horizontal",
+      nrow = 1,
+      order = 1,
+      override.aes = list(
+        colour = c("#CD64B5FF", "grey65"),
+        fill = NA,
+        shape = c(23, 21),
+        alpha = 1,
+        size = 3,
+        stroke = 1
+      )
+    )
+  ) +
+  
+  # Themes
+  theme_bw() +
+  theme(
+    panel.background = element_rect(fill = "white"),
+    panel.grid.major = element_blank(),
+    panel.border = element_rect(
+      fill = NA,
+      colour = "grey55"
+    ),
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    axis.ticks.length = grid::unit(0, "pt"),
+    
+    plot.margin = grid::unit(c(0, 0, 0, 0), "mm"),
+    
+    legend.background = element_rect(
+      color = NA,
+      fill = "white"
+    ),
+    
+    legend.key = element_rect(
+      color = "white",
+      fill = "white"
+    ),
+    
+    legend.key.size = grid::unit(1.2, "lines"),
+    
+    legend.text = element_text(
+      size = 8,
+      color = "black"
+    ),
+    
+    legend.title = element_text(
+      size = 24,
+      color = "black"
+    ),
+    
+    legend.position = "right",
+    legend.direction = "vertical",
+    legend.box = "vertical",
+    legend.box.just = "center",
+    legend.justification = "center",
+    
+    plot.background = element_rect(
+      color = "white",
+      fill = "white"
+    )
+  )
+
+Distance_Map_Water_Filtered
 # 2. Fig 2: Graphical representation of map -----------------------------------------------
 
 # 3. Fig 3: JW data isolated -----------------------------------------------
