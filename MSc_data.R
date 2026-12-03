@@ -298,6 +298,7 @@ RLS_data_means_filtered <- RLS_data_means %>%
   mutate(site = case_when(str_detect(site, "Aguilar Point") ~ "aguilar_point", #changing names relevant to outplanting information.
                           str_detect(site, "Eagle Bay") ~ "scotts_bay",
                           str_detect(site, "Goby Town") ~ "grappler",
+                          str_detect(site, "Ohiat") ~ "ohiat_islet", #dec 3rd add to fix coordinate grouping
                           TRUE ~ site)) 
 #taylor or dodgers could be included as the ed_king_se most adjacent site here but it doesn't quite feel correct
 
@@ -312,6 +313,8 @@ RLS_abalone_density <- janitor::clean_names(RLS_data_means_filtered) %>% #tidy t
 unique(RLS_data_means_filtered$site_code)
 #Okay yay! We got there, lets save that as processed data
 #readr::write_csv(RLS_data_means_filtered, file = "data-processed/RLS_data_2021_2026.csv") #to save the processed data (commented out so that when running the code you dont save something accidentally that you may have changed)
+#check if ohiat name fix worked
+unique(RLS_data_means_filtered$site)
 
 ##lets get an average for each site across all years 2021-2026
 RLS_average_density <- RLS_data_means_filtered %>%
@@ -600,6 +603,8 @@ SC_data_clean <- SC_data%>%
                              str_detect(transect_id, "SAN02") ~ "sanford_south", #this site might be less accurate -> to review in CH thesis (Nov 9th changing back to match gps location names for mapping. previously had: sandford_sw)
                              str_detect(transect_id, "AGU01") ~ "aguilar_point",
                              str_detect(transect_id, "ESE01") ~ "edward_king_se", #(Nov 9th changing back to match gps location names for mapping. previously had: ed_king_s)
+                             str_detect(transect_id, "LAW01") ~ "lawton_point_1",
+                             str_detect(transect_id, "DOD01") ~ "dodger_channel_1",
                              TRUE ~ site_id)) 
 
 
@@ -822,7 +827,13 @@ SC_coords_clean <- SC_coords %>%
   rename(latitude = latitude_decimal_degrees,
          longitude = longitude_decimal_degrees)
 
-SC_coords <- SC_coords_clean[-2] #remove column that cannot bind with (transect ID)
+SC_coords <- SC_coords_clean[-2] %>% #remove column that cannot bind with (transect ID)
+  mutate(site = case_when(site == "lawton_point" ~ "lawton_point_1",      
+                          site == "dodger_channel" ~ "dodger_channel_1",
+                          .default = site))
+#fixed dodger channel and lawton to match alike sites in the MSc_Figures tab
+
+
 
 ####RLS####
 #load RLS 2026 data 
@@ -869,7 +880,9 @@ RLS_coords_clean_2025 <- RLS_coords_2025 %>%
 
 RLS_coords <- bind_rows(RLS_coords_clean_2025, RLS_coords_2026)%>%
   dplyr::select(site, latitude, longitude, outplant) %>%
-  mutate(source = "RLS")
+  mutate(source = "RLS") %>%
+  mutate(site = case_when(site == "ohiat" ~ "ohiat_islet",
+                          .default = site))
 
 ####KCCA####
 KCCA_coords <- read_csv("data-raw/KCCA_RLS_all.csv")
